@@ -46,6 +46,7 @@ type Hub struct {
 
 	collectors     map[string]collectors.Collector // platform → read adapter
 	publishers     map[string]publish.Publisher    // platform → API publisher
+	repliers       map[string]publish.Replier      // platform → reply from Telegram
 	accounts       map[int64]config.Account        // accounts.id → account
 	ownHosts       []string
 	llm            *composer.LLM
@@ -55,6 +56,7 @@ type Hub struct {
 	kickMu         sync.Mutex
 	kicked         map[string]time.Time
 	oauth          *oauth.Store // nil without PROMOHUB_SECRET_KEY
+	window         *Window      // night LLM window; nil = compose right away
 	lastTokenCheck time.Time
 	jobs           map[jobKey]job
 	terms          []string
@@ -85,6 +87,7 @@ type Deps struct {
 	Admins []int64
 	LLM    *composer.LLM
 	OAuth  *oauth.Store
+	Window *Window
 }
 
 func New(d Deps) *Hub {
@@ -111,8 +114,12 @@ func New(d Deps) *Hub {
 	for _, c := range d.Collectors {
 		h.collectors[c.Platform()] = c
 	}
+	h.repliers = map[string]publish.Replier{}
 	for _, p := range d.Publishers {
 		h.publishers[p.Platform()] = p
+		if r, ok := p.(publish.Replier); ok {
+			h.repliers[p.Platform()] = r
+		}
 	}
 	h.metrics.Help("promohub_publish_total", "Draft outcomes by platform, path and status.")
 	return h
@@ -158,6 +165,7 @@ func (h *Hub) Run(ctx context.Context) {
 	go h.loop(ctx, "runs", h.wakeRuns, h.processPendingRuns)
 	go h.loop(ctx, "collect", nil, h.collectDue)
 	go h.loop(ctx, "tokens", nil, h.checkTokens)
+	go h.loop(ctx, "llm-window", nil, h.llmWindowTick)
 	if h.bot != nil {
 		if err := h.recoverStranded(ctx); err != nil {
 			h.log.Error("recover stranded drafts", "err", err)

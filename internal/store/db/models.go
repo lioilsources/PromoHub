@@ -58,6 +58,7 @@ type Campaign struct {
 	TgChatID            *int64
 	TgMessageID         *int64
 	CreatedAt           time.Time
+	LlmStatus           string
 }
 
 type CollectorState struct {
@@ -147,6 +148,9 @@ type InboundItem struct {
 	CollectedAt   time.Time
 	Sentiment     *string
 	Handled       bool
+	AccountID     *int64
+	RepliedAt     *time.Time
+	ReplyUrl      *string
 }
 
 type Kv struct {

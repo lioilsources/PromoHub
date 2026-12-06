@@ -305,3 +305,56 @@ Pošli video botovi s popiskem `/post …`, do 20 MB přímo. Větší nahraj p�
 YouTube Analytics: po `/connect youtube:<handle>` (OAuth klient z promptu 5) přibudou u videí metriky za 28 dní: `watch_minutes_28d`, `avg_view_seconds_28d` a `subscribers_gained_28d`.
 
 TikTok čtení přes API místo Apify: u účtu nastav `read: api` a Apify task `tiktok-profile` smaž.
+
+---
+
+## 10. Vlna 5 — HN, Product Hunt, dev.to, odpovědi a /stats
+
+1. Účty podle promptu 8 v `Prompts/02-CHROME_PROMPTS.md`. Do `accounts.yaml`:
+   - `platform: hackernews` (handle = HN jméno);
+   - `platform: producthunt` s `auth_ref: PRODUCTHUNT` → `PRODUCTHUNT_TOKEN`;
+   - `platform: devto` s `auth_ref: DEVTO_MAIN` → `DEVTO_MAIN_API_KEY`.
+2. Zmínky appek na HN hledá hub každých 30 min podle jmen a klíčových slov z `apps.yaml`.
+3. **Odpovědi z Telegramu.** Pravidlo s cílem `telegram:<sink>` pro `inbound.*` pošle zprávu přes bota s tlačítkem ↩️ Odpovědět. Odpověz textem a hub ho pošle na platformu pod tvým účtem, bez dalšího schvalování.
+   - Funguje na Bluesky, Mastodonu, Threads, Instagramu, Facebooku a YouTube (s OAuth).
+   - Sink musí být číselné chat ID, ne `@kanál`.
+   - Příklad v `rules.yaml`:
+     ```yaml
+     - name: mention_tg
+       on: inbound.mention
+       then: telegram:urgent
+     ```
+4. **`/stats`** v Telegramu vypíše tabulku účtů: sledující, změna za 7 a 30 dní, posty za 30 dní a průměrný engagement na post.
+
+Nehotové: Apify kind `reddit-profile`, protože chybí fixture z reálného běhu actoru. Reddit profil zatím nemá metriky, zmínky jdou dál přes `reddit-mentions`.
+
+---
+
+## 11. Noční LLM okno na SPARKu
+
+Dohodnuto s Directorem (správce spark-broker). Hub drží frontu kampaní sám a LLM si od brokeru půjčí, jen když je co dělat.
+
+- `/post …` kampaň jen uloží a odpoví „⏳ počká na noční LLM okno“. Totéž platí pro návrh z nového YouTube videa.
+- Ve **00:15** (pražský čas, `LLM_WINDOW`) se hub podívá do fronty:
+  - **Fronta je prázdná:** žádný lease, GPU se nepřepíná.
+  - **Něco čeká:**
+    1. Hub si přes broker vezme lease (projekt `promohub`, priorita 15, služba `qwen36`, 20 min) a heartbeatuje každé 2 min.
+    2. Kampaně přepíše přes LiteLLM gateway (`openclaw-default`).
+    3. Pošle karty ke schválení do Telegramu.
+    4. Hned dá `done` s metrikou `campaigns ok/failed`, ta jde do souhrnu brokeru.
+- **SPARK do 60 min nedá lease** (třeba běží tvoje okno ComfyUI): hub lease stáhne, napíše to do Telegramu a kampaně počkají na další noc.
+- **Model neodpovídá** (500/503 nebo spojení selže, 3× po 30 s): hub dá `fail`, kampaně počkají a přijde zpráva. `/health` gateway je zelený i bez modelu, proto rozhoduje skutečné volání.
+- **`/post now …`** obejde frontu a drafty pošle hned, bez LLM.
+
+Nastavení v `~/stack/promohub/.env`:
+
+| Proměnná | Hodnota |
+|---|---|
+| `LLM_WINDOW` | `00:15` |
+| `SPARK_BROKER` | `http://<SPARK_HOST>:8100` (adresa z privátního infra.md, ne do repa) |
+| `SPARK_BROKER_TOKEN` | prázdné, broker token zatím nechce |
+| `LLM_BASE_URL` | `http://<SPARK_HOST>:8080/v1` |
+| `LLM_MODEL` | `openclaw-default` |
+| `LLM_API_KEY` | prázdné |
+
+Bez `LLM_WINDOW` hub volá LLM rovnou při `/post`; to má smysl jen s trvale běžícím modelem.

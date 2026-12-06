@@ -125,6 +125,11 @@ func (h *Hub) handleMessage(ctx context.Context, m *tgbot.Message) string {
 	switch cmd {
 	case "/post":
 		return h.cmdPost(ctx, m, rest)
+	case "/stats":
+		if _, err := h.bot.Send(ctx, m.Chat.ID, h.cmdStats(ctx), tgbot.Opts{HTML: true}); err != nil {
+			return err.Error()
+		}
+		return ""
 	case "/connect":
 		return h.cmdConnect(ctx, m.Chat.ID, rest)
 	case "/start", "/help":
@@ -135,10 +140,12 @@ func (h *Hub) handleMessage(ctx context.Context, m *tgbot.Message) string {
 	return "Neznámý příkaz. " + helpText
 }
 
-const helpText = `/post [slug] [cs|en] text… [odkaz] [media=ID]
+const helpText = `/post [now] [slug] [cs|en] text… [odkaz] [media=ID]
 Vytvoří kampaň a pošle draft pro každý účet. Fotka s popiskem /post … se přiloží.
+S nočním LLM oknem kampaň počká na noc; now = hned, bez LLM.
 Delší video nahraj přes make media a přidej media=ID.
-/connect platform:handle — připojí OAuth účet (Instagram, Threads, Facebook, YouTube, TikTok).`
+/connect platform:handle — připojí OAuth účet (Instagram, Threads, Facebook, YouTube, TikTok).
+/stats — srovnání účtů: sledující, změna za 7 a 30 dní, posty a engagement.`
 
 // cmdPost parses "/post [app] [lang] [media=ID…] text… [link]" and proposes a campaign.
 func (h *Hub) cmdPost(ctx context.Context, m *tgbot.Message, rest string) string {
@@ -151,6 +158,8 @@ opts:
 		switch {
 		case in.AppSlug == "" && h.appSlug(w) != "":
 			in.AppSlug = h.appSlug(w)
+		case w == "now":
+			in.Now = true
 		case w == "cs" || w == "en":
 			in.Lang = w
 		case strings.HasPrefix(w, "media="):
@@ -190,10 +199,13 @@ opts:
 	} else if id != 0 {
 		in.MediaIDs = append(in.MediaIDs, id)
 	}
-	camp, drafts, err := h.CreateCampaign(ctx, in)
+	camp, drafts, pending, err := h.CreateCampaign(ctx, in)
 	if err != nil {
 		h.log.Error("create campaign", "err", err)
 		return "Kampaň se nepodařilo vytvořit: " + err.Error()
+	}
+	if pending {
+		return fmt.Sprintf("⏳ Kampaň #%d počká na noční LLM okno (%s), drafty přijdou pak. Hned a bez LLM: /post now …", camp.ID, h.window.At)
 	}
 	if len(drafts) == 0 {
 		return "Žádný účet nebere tuhle appku a jazyk (accounts.yaml: apps, lang, publish)."
@@ -472,8 +484,11 @@ func (h *Hub) handleCallback(ctx context.Context, chat int64, data string) strin
 		return "?"
 	}
 	kind, act := parts[0], parts[2]
-	if kind == "c" {
+	switch kind {
+	case "c":
 		return h.campaignAction(ctx, id, act)
+	case "r":
+		return h.replyPrompt(ctx, chat, id)
 	}
 	d, err := h.store.GetDraft(ctx, id)
 	if err != nil {
@@ -551,12 +566,15 @@ func (h *Hub) campaignAction(ctx context.Context, id int64, act string) string {
 func (h *Hub) handleReply(ctx context.Context, action, text string) (string, bool) {
 	kind, idStr, _ := strings.Cut(action, ":")
 	id, _ := strconv.ParseInt(idStr, 10, 64)
+	text = strings.TrimSpace(text)
+	if kind == "reply" { // id is an inbound item here, not a draft
+		return h.sendReply(ctx, id, text)
+	}
 	d, err := h.store.GetDraft(ctx, id)
 	if err != nil {
 		return "draft neexistuje", true
 	}
 	acct := h.accounts[d.AccountID]
-	text = strings.TrimSpace(text)
 	switch kind {
 	case "edit":
 		spec, _ := platform.Lookup(acct.Platform)
